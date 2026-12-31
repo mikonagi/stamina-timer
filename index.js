@@ -40,7 +40,9 @@ function buildInitialDOM() {
 // --- 2. 1秒ごとに動的な要素だけを更新する ---
 function updateDynamicElements() {
   const nowMs = Date.now();
-  timers.forEach((t, index) => {
+  let minRemainSec = Infinity;
+
+  const states = timers.map((t) => {
     const lastUpdatedMs = new Date(t.updated_at).getTime();
     const elapsedSecTotal = Math.max(0, Math.floor((nowMs - lastUpdatedMs) / 1000));
     const recoverSec = Math.round((Number(t.recover_minutes) || 5) * 60);
@@ -54,27 +56,42 @@ function updateDynamicElements() {
     let barColor = "var(--color-green)";
     if (percent >= 99) barColor = "var(--color-red)";
     else if (percent >= 90) barColor = "var(--color-yellow)";
-    
+
     const targetVal = t.target_stamina !== undefined ? Number(t.target_stamina) : maxVal;
+    let remainSecTarget = null;
+    let targetDate = null;
+
+    if (currentStamina < targetVal && recoverSec > 0) {
+      const secUntilNext = recoverSec - (elapsedSecTotal % recoverSec);
+      remainSecTarget = (targetVal - currentStamina - 1) * recoverSec + secUntilNext;
+      targetDate = new Date(nowMs + remainSecTarget * 1000);
+      if (remainSecTarget < minRemainSec) {
+        minRemainSec = remainSecTarget;
+      }
+    }
+
+    return { currentStamina, maxVal, percent, barColor, targetVal, remainSecTarget, targetDate };
+  });
+
+  states.forEach((s, index) => {
     let targetText = "";
 
-    if (currentStamina >= targetVal) {
-      targetText = `<strong>${targetVal}</strong> に到達済み`;
+    if (s.remainSecTarget === null) {
+      targetText = `<strong>${s.targetVal}</strong> に到達済み`;
     } else {
-      const secUntilNext = recoverSec - (elapsedSecTotal % recoverSec);
-      const remainSecTarget = (targetVal - currentStamina - 1) * recoverSec + secUntilNext;
-      const targetDate = new Date(nowMs + remainSecTarget * 1000);
-      targetText = `<strong>${targetVal}</strong> まで あと <strong>${formatDuration(remainSecTarget)}</strong> （到達時刻: <span class="time-detail"><strong>${formatClock(targetDate)}</strong></span>）`;
+      const isSoonest = s.remainSecTarget === minRemainSec;
+      const remainClass = isSoonest ? ' class="time-next"' : "";
+      targetText = `<strong>${s.targetVal}</strong> まで あと <strong${remainClass}>${formatDuration(s.remainSecTarget)}</strong> （到達時刻: <span class="time-detail"><strong>${formatClock(s.targetDate)}</strong></span>）`;
     }
 
     // IDを使って要素を直接取得し、中身だけを更新
     const staminaEl = document.getElementById(`stamina-text-${index}`);
-    if (staminaEl) staminaEl.innerHTML = `${currentStamina} / ${maxVal}`;
+    if (staminaEl) staminaEl.innerHTML = `${s.currentStamina} / ${s.maxVal}`;
 
     const barEl = document.getElementById(`bar-fill-${index}`);
     if (barEl) {
-      barEl.style.width = `${percent}%`;
-      barEl.style.backgroundColor = barColor;
+      barEl.style.width = `${s.percent}%`;
+      barEl.style.backgroundColor = s.barColor;
     }
 
     const timeEl = document.getElementById(`time-target-${index}`);
@@ -153,19 +170,27 @@ async function fetchTimers(isTest = false) {
   }
 }
 
-async function saveTimersToGAS() {
+async function sendTimerChangeToGAS(payload) {
   const statusEl = document.getElementById("syncStatus");
   statusEl.innerText = "保存中...";
   try {
-    await fetch(GAS_API_URL, {
+    const res = await fetch(GAS_API_URL, {
       method: "POST",
-      body: JSON.stringify({ token: userToken, items: timers })
+      body: JSON.stringify({ token: userToken, ...payload })
     });
+    const result = await res.json();
+    if (!result || result.error || result.success === false) {
+      statusEl.innerText = "保存失敗";
+      console.error(result);
+      return false;
+    }
     localStorage.setItem("sg_timer_cached_data", JSON.stringify(timers));
     statusEl.innerText = "同期完了";
+    return true;
   } catch (err) {
     statusEl.innerText = "保存失敗";
     console.error(err);
+    return false;
   }
 }
 
@@ -249,26 +274,30 @@ function saveModalData() {
     updated_at: new Date().toISOString() // ISO文字列で保存
   };
 
+  let action;
   if (editIndex === -1) {
     newItem.id = "game-" + Date.now();
     timers.push(newItem);
+    action = "add";
   } else {
     newItem.id = timers[editIndex].id; // idを引き継ぐ
     timers[editIndex] = newItem;
+    action = "update";
   }
 
   closeModal();
   buildInitialDOM(); // DOMを再構築
-  saveTimersToGAS();
+  sendTimerChangeToGAS({ action: action, item: newItem });
 }
 
 function deleteCurrentTimer() {
   const editIndex = Number(document.getElementById("editIndex").value);
   if (editIndex >= 0 && confirm("このタイマーを削除しますか？")) {
+    const targetId = timers[editIndex].id;
     timers.splice(editIndex, 1);
     closeModal();
     buildInitialDOM(); // DOMを再構築
-    saveTimersToGAS();
+    sendTimerChangeToGAS({ action: "delete", id: targetId });
   }
 }
 

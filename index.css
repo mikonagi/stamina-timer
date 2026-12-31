@@ -204,6 +204,7 @@ main { max-width: 600px; margin: 12px auto; padding: 0 10px; }
 
 .time-target { color: var(--text-sub); font-weight: 600; text-align: right; }
 .time-detail { font-size: 0.8rem; color: #cbd5e1; font-weight: bold; }
+.time-next { color: #facc15; }
 
 .form-row { display: flex; gap: 8px; align-items: center; }
 .form-row input { flex: 1; text-align: center; }

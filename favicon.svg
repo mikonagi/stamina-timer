@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#facc15"/>
+    </linearGradient>
+    <linearGradient id="boltGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+  <circle cx="32" cy="32" r="21" fill="none" stroke="#1f2937" stroke-width="6"/>
+  <circle cx="32" cy="32" r="21" fill="none" stroke="url(#ringGrad)" stroke-width="6" stroke-linecap="round" stroke-dasharray="99 132" transform="rotate(-90 32 32)"/>
+  <path d="M35 18 L22 34 H31 L29 46 L42 30 H33 Z" fill="url(#boltGrad)" stroke="#0f172a" stroke-width="1" stroke-linejoin="round"/>
+</svg>

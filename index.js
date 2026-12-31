@@ -3,16 +3,44 @@ const GAS_API_URL = "https://script.google.com/macros/s/AKfycby-L_nAEWa0OtSLRkhF
 let timers = [];
 let userToken = "";
 let updateInterval;
+const dragValues = new Map();
+const canceledDragIndices = new Set();
+
+// ドラッグ中に Escape が押されたら元に戻して保存をキャンセルする
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || dragValues.size === 0) return;
+  dragValues.forEach((_, idx) => canceledDragIndices.add(idx));
+  dragValues.clear();
+  updateDynamicElements();
+});
+
+// ドラッグ終了時にキャンセル・ドラッグ状態を確実に後始末する
+const cleanupDragState = () => {
+  setTimeout(() => {
+    if (dragValues.size > 0 || canceledDragIndices.size > 0) {
+      dragValues.clear();
+      canceledDragIndices.clear();
+      updateDynamicElements();
+    }
+  }, 0);
+};
+window.addEventListener("pointerup", cleanupDragState);
+window.addEventListener("pointercancel", cleanupDragState);
 
 // --- 1. DOM構造を初回だけ構築する ---
 function buildInitialDOM() {
   const container = document.getElementById("timerContainer");
   container.innerHTML = ""; // コンテナをクリア
+  dragValues.clear();
+  canceledDragIndices.clear();
 
   timers.forEach((t, index) => {
     const card = document.createElement("div");
     card.className = "card";
     card.id = `card-${index}`;
+
+    const maxVal = Number(t.max_stamina) || 0;
+    const initVal = Math.min(maxVal, Math.max(0, Number(t.current_stamina) || 0));
 
     // 各カードの静的なHTML構造を一度だけ生成
     card.innerHTML = `
@@ -24,13 +52,54 @@ function buildInitialDOM() {
         <button class="edit-btn" onclick="openEditModal(${index})">✏️ 編集</button>
       </div>
       <div class="stamina-bar-container">
-        <div class="stamina-bar-fill" id="bar-fill-${index}"></div>
+        <input
+          type="range"
+          class="stamina-slider"
+          id="stamina-slider-${index}"
+          min="0"
+          max="${maxVal}"
+          step="1"
+          value="${initVal}"
+          aria-label="${escapeHtml(t.name)} の現在のスタミナ"
+        >
       </div>
       <div class="time-info-box">
         <div class="time-target" id="time-target-${index}"></div>
       </div>
     `;
     container.appendChild(card);
+
+    const slider = document.getElementById(`stamina-slider-${index}`);
+    if (slider) {
+      slider.addEventListener("pointerdown", () => {
+        canceledDragIndices.delete(index);
+      });
+
+      slider.addEventListener("input", () => {
+        if (canceledDragIndices.has(index)) {
+          updateDynamicElements();
+          return;
+        }
+        dragValues.set(index, Number(slider.value));
+        updateDynamicElements();
+      });
+
+      slider.addEventListener("change", () => {
+        if (canceledDragIndices.has(index)) {
+          canceledDragIndices.delete(index);
+          dragValues.delete(index);
+          updateDynamicElements();
+          return;
+        }
+        const target = timers[index];
+        dragValues.delete(index);
+        if (!target) return;
+        target.current_stamina = Number(slider.value);
+        target.updated_at = new Date().toISOString();
+        updateDynamicElements();
+        sendTimerChangeToGAS({ action: "update", item: target });
+      });
+    }
   });
 
   // 初回描画後、すぐに動的要素を更新
@@ -42,16 +111,24 @@ function updateDynamicElements() {
   const nowMs = Date.now();
   let minRemainSec = Infinity;
 
-  const states = timers.map((t) => {
+  const states = timers.map((t, index) => {
     const lastUpdatedMs = new Date(t.updated_at).getTime();
     const elapsedSecTotal = Math.max(0, Math.floor((nowMs - lastUpdatedMs) / 1000));
     const recoverSec = Math.round((Number(t.recover_minutes) || 5) * 60);
 
-    const recoveredStamina = recoverSec > 0 ? Math.floor(elapsedSecTotal / recoverSec) : 0;
-    const currentStamina = Math.min(Number(t.max_stamina), Number(t.current_stamina) + recoveredStamina);
-
     const maxVal = Number(t.max_stamina);
+    const isDragging = dragValues.has(index);
+    let currentStamina;
+
+    if (isDragging) {
+      currentStamina = Math.min(maxVal, Math.max(0, Number(dragValues.get(index))));
+    } else {
+      const recoveredStamina = recoverSec > 0 ? Math.floor(elapsedSecTotal / recoverSec) : 0;
+      currentStamina = Math.min(maxVal, Number(t.current_stamina) + recoveredStamina);
+    }
+
     const percent = maxVal > 0 ? Math.min(100, Math.floor((currentStamina / maxVal) * 100)) : 0;
+    const exactPercent = maxVal > 0 ? Math.min(100, Math.max(0, (currentStamina / maxVal) * 100)) : 0;
 
     let barColor = "var(--color-green)";
     if (percent >= 99) barColor = "var(--color-red)";
@@ -62,15 +139,19 @@ function updateDynamicElements() {
     let targetDate = null;
 
     if (currentStamina < targetVal && recoverSec > 0) {
-      const secUntilNext = recoverSec - (elapsedSecTotal % recoverSec);
-      remainSecTarget = (targetVal - currentStamina - 1) * recoverSec + secUntilNext;
+      if (isDragging) {
+        remainSecTarget = (targetVal - currentStamina) * recoverSec;
+      } else {
+        const secUntilNext = recoverSec - (elapsedSecTotal % recoverSec);
+        remainSecTarget = (targetVal - currentStamina - 1) * recoverSec + secUntilNext;
+      }
       targetDate = new Date(nowMs + remainSecTarget * 1000);
       if (remainSecTarget < minRemainSec) {
         minRemainSec = remainSecTarget;
       }
     }
 
-    return { currentStamina, maxVal, percent, barColor, targetVal, remainSecTarget, targetDate };
+    return { currentStamina, maxVal, exactPercent, barColor, targetVal, remainSecTarget, targetDate, isDragging };
   });
 
   states.forEach((s, index) => {
@@ -88,10 +169,12 @@ function updateDynamicElements() {
     const staminaEl = document.getElementById(`stamina-text-${index}`);
     if (staminaEl) staminaEl.innerHTML = `${s.currentStamina} / ${s.maxVal}`;
 
-    const barEl = document.getElementById(`bar-fill-${index}`);
-    if (barEl) {
-      barEl.style.width = `${s.percent}%`;
-      barEl.style.backgroundColor = s.barColor;
+    const sliderEl = document.getElementById(`stamina-slider-${index}`);
+    if (sliderEl) {
+      if (Number(sliderEl.max) !== s.maxVal) sliderEl.max = s.maxVal;
+      if (!s.isDragging) sliderEl.value = s.currentStamina;
+      sliderEl.style.setProperty("--bar-pct", `${s.exactPercent}%`);
+      sliderEl.style.setProperty("--bar-color", s.barColor);
     }
 
     const timeEl = document.getElementById(`time-target-${index}`);
